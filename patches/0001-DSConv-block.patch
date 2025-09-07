@@ -1,0 +1,105 @@
+From 811fffb7f4d207aee52bb95759618c6173c2238e Mon Sep 17 00:00:00 2001
+From: ret7020 <ret7020@gmail.com>
+Date: Sun, 24 Aug 2025 14:53:01 +0300
+Subject: [PATCH] DSConv for base Conv replace implemented
+
+---
+ nn/modules/__init__.py |  2 ++
+ nn/modules/block.py    |  2 +-
+ nn/modules/conv.py     | 19 +++++++++++++++++++
+ nn/tasks.py            |  2 ++
+ 4 files changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/nn/modules/__init__.py b/nn/modules/__init__.py
+index cee0ae1..856124e 100644
+--- a/nn/modules/__init__.py
++++ b/nn/modules/__init__.py
+@@ -66,6 +66,7 @@ from .conv import (
+     Concat,
+     Conv,
+     Conv2,
++    DSConv,
+     ConvTranspose,
+     DWConv,
+     DWConvTranspose2d,
+@@ -105,6 +106,7 @@ from .transformer import (
+ __all__ = (
+     "Conv",
+     "Conv2",
++    "DSConv",
+     "LightConv",
+     "RepConv",
+     "DWConv",
+diff --git a/nn/modules/block.py b/nn/modules/block.py
+index b284f56..c2c2f67 100644
+--- a/nn/modules/block.py
++++ b/nn/modules/block.py
+@@ -9,7 +9,7 @@ import torch.nn.functional as F
+ 
+ from ultralytics.utils.torch_utils import fuse_conv_and_bn
+ 
+-from .conv import Conv, DWConv, GhostConv, LightConv, RepConv, autopad
++from .conv import Conv, DSConv, DWConv, GhostConv, LightConv, RepConv, autopad
+ from .transformer import TransformerBlock
+ 
+ __all__ = (
+diff --git a/nn/modules/conv.py b/nn/modules/conv.py
+index 0f6a1e2..d7d0ce7 100644
+--- a/nn/modules/conv.py
++++ b/nn/modules/conv.py
+@@ -23,6 +23,7 @@ __all__ = (
+     "Concat",
+     "RepConv",
+     "Index",
++    "DSConv"
+ )
+ 
+ 
+@@ -153,6 +154,24 @@ class Conv2(Conv):
+         self.__delattr__("cv2")
+         self.forward = self.forward_fuse
+ 
++class DSConv(nn.Module):
++    """The Basic Depthwise Separable Convolution."""
++    def __init__(self, c_in, c_out, k=3, s=1, p=None, d=1, bias=False):
++        super().__init__()
++        if p is None:
++            p = (d * (k - 1)) // 2
++        self.dw = nn.Conv2d(
++            c_in, c_in, kernel_size=k, stride=s,
++            padding=p, dilation=d, groups=c_in, bias=bias
++        )
++        self.pw = nn.Conv2d(c_in, c_out, 1, 1, 0, bias=bias)
++        self.bn = nn.BatchNorm2d(c_out)
++        self.act = nn.SiLU()
++
++    def forward(self, x):
++        x = self.dw(x)
++        x = self.pw(x)
++        return self.act(self.bn(x))
+ 
+ class LightConv(nn.Module):
+     """
+diff --git a/nn/tasks.py b/nn/tasks.py
+index 23d19ef..8556def 100644
+--- a/nn/tasks.py
++++ b/nn/tasks.py
+@@ -68,6 +68,7 @@ from ultralytics.nn.modules import (
+     YOLOEDetect,
+     YOLOESegment,
+     v10Detect,
++    DSConv
+ )
+ from ultralytics.utils import DEFAULT_CFG_DICT, DEFAULT_CFG_KEYS, LOGGER, YAML, colorstr, emojis
+ from ultralytics.utils.checks import check_requirements, check_suffix, check_yaml
+@@ -1610,6 +1611,7 @@ def parse_model(d, ch, verbose=True):
+         {
+             Classify,
+             Conv,
++            DSConv,
+             ConvTranspose,
+             GhostConv,
+             Bottleneck,
+-- 
+2.43.0
+

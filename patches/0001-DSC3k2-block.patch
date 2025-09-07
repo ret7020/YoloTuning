@@ -1,0 +1,238 @@
+From b9d423820bfd4d3a95e7d26486fa36cc5378a6f1 Mon Sep 17 00:00:00 2001
+From: ret7020 <ret7020@gmail.com>
+Date: Mon, 1 Sep 2025 17:29:38 +0300
+Subject: [PATCH] DSC3k2 implemented
+
+---
+ nn/modules/__init__.py |   2 +
+ nn/modules/block.py    | 173 +++++++++++++++++++++++++++++++++++++++++
+ nn/tasks.py            |   4 +-
+ 3 files changed, 178 insertions(+), 1 deletion(-)
+
+diff --git a/nn/modules/__init__.py b/nn/modules/__init__.py
+index 856124e..b02856d 100644
+--- a/nn/modules/__init__.py
++++ b/nn/modules/__init__.py
+@@ -59,6 +59,7 @@ from .block import (
+     ResNetLayer,
+     SCDown,
+     TorchVision,
++    DSC3k2
+ )
+ from .conv import (
+     CBAM,
+@@ -181,4 +182,5 @@ __all__ = (
+     "TorchVision",
+     "Index",
+     "A2C2f",
++    "DSC3k2"
+ )
+diff --git a/nn/modules/block.py b/nn/modules/block.py
+index c2c2f67..6e550d2 100644
+--- a/nn/modules/block.py
++++ b/nn/modules/block.py
+@@ -1924,6 +1924,179 @@ class A2C2f(nn.Module):
+             return x + self.gamma.view(-1, len(self.gamma), 1, 1) * y
+         return y
+ 
++class DSBottleneck(nn.Module):
++    """
++    An improved bottleneck block using depthwise separable convolutions (DSConv).
++
++    This class implements a lightweight bottleneck module that replaces standard convolutions with depthwise
++    separable convolutions to reduce parameters and computational cost. 
++
++    Attributes:
++        c1 (int): Number of input channels.
++        c2 (int): Number of output channels.
++        shortcut (bool, optional): Whether to use a residual shortcut connection. The connection is only added if c1 == c2. Defaults to True.
++        e (float, optional): Expansion ratio for the intermediate channels. Defaults to 0.5.
++        k1 (int, optional): Kernel size for the first DSConv layer. Defaults to 3.
++        k2 (int, optional): Kernel size for the second DSConv layer. Defaults to 5.
++        d2 (int, optional): Dilation for the second DSConv layer. Defaults to 1.
++
++    Methods:
++        forward: Performs a forward pass through the DSBottleneck module.
++
++    Examples:
++        >>> import torch
++        >>> model = DSBottleneck(c1=64, c2=64, shortcut=True)
++        >>> x = torch.randn(2, 64, 32, 32)
++        >>> output = model(x)
++        >>> print(output.shape)
++        torch.Size([2, 64, 32, 32])
++    """
++    def __init__(self, c1, c2, shortcut=True, e=0.5, k1=3, k2=5, d2=1):
++        super().__init__()
++        c_ = int(c2 * e)
++        self.cv1 = DSConv(c1, c_, k1, s=1, p=None, d=1)   
++        self.cv2 = DSConv(c_, c2, k2, s=1, p=None, d=d2)  
++        self.add = shortcut and c1 == c2
++
++    def forward(self, x):
++        y = self.cv2(self.cv1(x))
++        return x + y if self.add else y
++
++
++class DSC3k(C3):
++    """
++    An improved C3k module using DSBottleneck blocks for lightweight feature extraction.
++
++    This class extends the C3 module by replacing its standard bottleneck blocks with DSBottleneck blocks,
++    which use depthwise separable convolutions.
++
++    Attributes:
++        c1 (int): Number of input channels.
++        c2 (int): Number of output channels.
++        n (int, optional): Number of DSBottleneck blocks to stack. Defaults to 1.
++        shortcut (bool, optional): Whether to use shortcut connections within the DSBottlenecks. Defaults to True.
++        g (int, optional): Number of groups for grouped convolution (passed to parent C3). Defaults to 1.
++        e (float, optional): Expansion ratio for the C3 module's hidden channels. Defaults to 0.5.
++        k1 (int, optional): Kernel size for the first DSConv in each DSBottleneck. Defaults to 3.
++        k2 (int, optional): Kernel size for the second DSConv in each DSBottleneck. Defaults to 5.
++        d2 (int, optional): Dilation for the second DSConv in each DSBottleneck. Defaults to 1.
++
++    Methods:
++        forward: Performs a forward pass through the DSC3k module (inherited from C3).
++
++    Examples:
++        >>> import torch
++        >>> model = DSC3k(c1=128, c2=128, n=2, k1=3, k2=7)
++        >>> x = torch.randn(2, 128, 64, 64)
++        >>> output = model(x)
++        >>> print(output.shape)
++        torch.Size([2, 128, 64, 64])
++    """
++    def __init__(
++        self,
++        c1,                
++        c2,                 
++        n=1,                
++        shortcut=True,      
++        g=1,                 
++        e=0.5,              
++        k1=3,               
++        k2=5,               
++        d2=1                 
++    ):
++        super().__init__(c1, c2, n, shortcut, g, e)
++        c_ = int(c2 * e)  
++
++        self.m = nn.Sequential(
++            *(
++                DSBottleneck(
++                    c_, c_,
++                    shortcut=shortcut,
++                    e=1.0,
++                    k1=k1,
++                    k2=k2,
++                    d2=d2
++                )
++                for _ in range(n)
++            )
++        )
++
++class DSC3k2(C2f):
++    """
++    An improved C3k2 module that uses lightweight depthwise separable convolution blocks.
++
++    This class redesigns C3k2 module, replacing its internal processing blocks with either DSBottleneck
++    or DSC3k modules.
++
++    Attributes:
++        c1 (int): Number of input channels.
++        c2 (int): Number of output channels.
++        n (int, optional): Number of internal processing blocks to stack. Defaults to 1.
++        dsc3k (bool, optional): If True, use DSC3k as the internal block. If False, use DSBottleneck. Defaults to False.
++        e (float, optional): Expansion ratio for the C2f module's hidden channels. Defaults to 0.5.
++        g (int, optional): Number of groups for grouped convolution (passed to parent C2f). Defaults to 1.
++        shortcut (bool, optional): Whether to use shortcut connections in the internal blocks. Defaults to True.
++        k1 (int, optional): Kernel size for the first DSConv in internal blocks. Defaults to 3.
++        k2 (int, optional): Kernel size for the second DSConv in internal blocks. Defaults to 7.
++        d2 (int, optional): Dilation for the second DSConv in internal blocks. Defaults to 1.
++
++    Methods:
++        forward: Performs a forward pass through the DSC3k2 module (inherited from C2f).
++
++    Examples:
++        >>> import torch
++        >>> # Using DSBottleneck as internal block
++        >>> model1 = DSC3k2(c1=64, c2=64, n=2, dsc3k=False)
++        >>> x = torch.randn(2, 64, 128, 128)
++        >>> output1 = model1(x)
++        >>> print(f"With DSBottleneck: {output1.shape}")
++        With DSBottleneck: torch.Size([2, 64, 128, 128])
++        >>> # Using DSC3k as internal block
++        >>> model2 = DSC3k2(c1=64, c2=64, n=1, dsc3k=True)
++        >>> output2 = model2(x)
++        >>> print(f"With DSC3k: {output2.shape}")
++        With DSC3k: torch.Size([2, 64, 128, 128])
++    """
++    def __init__(
++        self,
++        c1,          
++        c2,         
++        n=1,          
++        dsc3k=False,  
++        e=0.5,       
++        g=1,        
++        shortcut=True,
++        k1=3,       
++        k2=7,       
++        d2=1         
++    ):
++        super().__init__(c1, c2, n, shortcut, g, e)
++        if dsc3k:
++            self.m = nn.ModuleList(
++                DSC3k(
++                    self.c, self.c,
++                    n=2,           
++                    shortcut=shortcut,
++                    g=g,
++                    e=1.0,  
++                    k1=k1,
++                    k2=k2,
++                    d2=d2
++                )
++                for _ in range(n)
++            )
++        else:
++            self.m = nn.ModuleList(
++                DSBottleneck(
++                    self.c, self.c,
++                    shortcut=shortcut,
++                    e=1.0,
++                    k1=k1,
++                    k2=k2,
++                    d2=d2
++                )
++                for _ in range(n)
++            )
+ 
+ class SwiGLUFFN(nn.Module):
+     """SwiGLU Feed-Forward Network for transformer-based architectures."""
+diff --git a/nn/tasks.py b/nn/tasks.py
+index 8556def..31b0b57 100644
+--- a/nn/tasks.py
++++ b/nn/tasks.py
+@@ -68,7 +68,8 @@ from ultralytics.nn.modules import (
+     YOLOEDetect,
+     YOLOESegment,
+     v10Detect,
+-    DSConv
++    DSConv,
++    DSC3k2
+ )
+ from ultralytics.utils import DEFAULT_CFG_DICT, DEFAULT_CFG_KEYS, LOGGER, YAML, colorstr, emojis
+ from ultralytics.utils.checks import check_requirements, check_suffix, check_yaml
+@@ -1644,6 +1645,7 @@ def parse_model(d, ch, verbose=True):
+             SCDown,
+             C2fCIB,
+             A2C2f,
++            DSC3k2
+         }
+     )
+     repeat_modules = frozenset(  # modules with 'repeat' arguments
+-- 
+2.43.0
+
